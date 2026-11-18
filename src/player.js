@@ -202,7 +202,7 @@ export class GuildPlayer {
     if (!this.current) {
       this.#clearPanel();
       this.idleTimer = setTimeout(() => {
-        this.#say('Me quedé solito sin música, me voy uwu');
+        this.#say('Sin música en la cola, me voy uwu');
         this.destroy();
       }, IDLE_TIMEOUT_MS);
       return;

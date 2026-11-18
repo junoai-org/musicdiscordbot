@@ -264,7 +264,7 @@ client.once(Events.ClientReady, async (c) => {
   // Guild commands appear instantly; global ones can take a while to propagate.
   if (GUILD_ID) await c.application.commands.set(commands, GUILD_ID);
   else await c.application.commands.set(commands);
-  console.log(`Conectado como ${c.user.tag} owo (prefijo: ${PREFIX})`);
+  console.log(`Sesión iniciada como ${c.user.tag} owo (prefijo: ${PREFIX})`);
 });
 
 client.on(Events.InteractionCreate, (interaction) => {
