@@ -46,14 +46,14 @@ export async function resolve(query) {
   return entries.map(toTrack).filter((t) => t.url);
 }
 
+const STREAM_RETRIES = 2;
+const RETRY_DELAY_MS = 1500;
+
 // yt-dlp downloads the best audio and ffmpeg repackages it as Ogg Opus,
 // which @discordjs/voice can send without encoding anything in Node.
+// YouTube sometimes answers a download with a one-off 403; if that happens
+// before any audio came out, yt-dlp is started again into the same ffmpeg.
 export function createStream(url, onError) {
-  const ytdlp = spawn(
-    YTDLP,
-    ['-f', 'bestaudio/best', '--no-playlist', '--quiet', '--no-warnings', '-o', '-', '--', url],
-    { stdio: ['ignore', 'pipe', 'pipe'] },
-  );
   const ffmpeg = spawn(
     FFMPEG,
     ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-c:a', 'libopus', '-b:a', '128k', '-ar', '48000', '-ac', '2', '-f', 'opus', 'pipe:1'],
@@ -61,24 +61,51 @@ export function createStream(url, onError) {
   );
 
   let killed = false;
-  let err = '';
-  ytdlp.stderr.on('data', (d) => (err += d));
-  ytdlp.on('error', (e) => !killed && onError?.(e));
-  ffmpeg.on('error', (e) => !killed && onError?.(e));
-  ytdlp.on('close', (code) => {
-    if (code && !killed) onError?.(new Error(err.trim().split('\n').pop() || `yt-dlp salió con código ${code}`));
-  });
+  let ytdlp = null;
+  let retryTimer = null;
 
+  ffmpeg.on('error', (e) => !killed && onError?.(e));
   // EPIPE is expected when a track is skipped mid-download.
   ffmpeg.stdin.on('error', () => {});
-  ytdlp.stdout.on('error', () => {});
-  ytdlp.stdout.pipe(ffmpeg.stdin);
+
+  const start = (attempt) => {
+    const proc = spawn(
+      YTDLP,
+      ['-f', 'bestaudio/best', '--no-playlist', '--quiet', '--no-warnings', '-o', '-', '--', url],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    ytdlp = proc;
+
+    let err = '';
+    let gotData = false;
+    proc.stderr.on('data', (d) => (err += d));
+    proc.stdout.once('data', () => (gotData = true));
+    proc.stdout.on('error', () => {});
+    proc.stdout.pipe(ffmpeg.stdin, { end: false });
+
+    proc.on('error', (e) => {
+      if (killed) return;
+      ffmpeg.stdin.end();
+      onError?.(e);
+    });
+    proc.on('close', (code) => {
+      if (killed) return;
+      if (code && !gotData && attempt < STREAM_RETRIES && /HTTP Error 403/.test(err)) {
+        retryTimer = setTimeout(() => !killed && start(attempt + 1), RETRY_DELAY_MS);
+        return;
+      }
+      ffmpeg.stdin.end();
+      if (code) onError?.(new Error(err.trim().split('\n').pop() || `yt-dlp salió con código ${code}`));
+    });
+  };
+  start(0);
 
   return {
     stream: ffmpeg.stdout,
     kill() {
       killed = true;
-      ytdlp.kill('SIGKILL');
+      clearTimeout(retryTimer);
+      ytdlp?.kill('SIGKILL');
       ffmpeg.kill('SIGKILL');
     },
   };
